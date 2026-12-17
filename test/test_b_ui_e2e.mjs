@@ -126,7 +126,7 @@ await page.addInitScript(
         }
         return json({ data: null });
       }
-      return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array(4096).buffer };
+      return { ok: true, status: 200, arrayBuffer: async () => { const a = new Uint8Array(4096); a.set([0xff, 0xd8, 0xff, 0xe0], 0); return a.buffer; } };
     };
   },
   { ITEMS },
@@ -239,7 +239,7 @@ check('三级默认=不分类', (await page.inputValue('#lv2')) === '', await pa
 const chips = await page.$$eval('#dlChips .chip-tag', (els) => els.map((e) => e.textContent.replace('✕', '').trim()));
 check('命名默认 4 个字段', chips.join('/') === '拍摄人姓名/拍摄日期/拍摄时间/水印名称', chips.join('/'));
 check('预览显示一级目录', (await page.textContent('#dlPreview')).includes('张伟'), (await page.textContent('#dlPreview')).slice(0, 60));
-check('示例文件名正确', /张伟 2026-11-15 18_34_46 打卡水印\.jpg/.test(await page.textContent('#dlExample')), await page.textContent('#dlExample'));
+check('示例文件名正确', /张伟 2026-11-15 18_34_46 打卡水印\.jpeg/.test(await page.textContent('#dlExample')), await page.textContent('#dlExample'));
 check('底部显示已选张数', (await page.textContent('#dlCount')).includes('4'), await page.textContent('#dlCount'));
 
 // 改一级为「拍摄日期」→ 预览跟着变
@@ -256,7 +256,7 @@ const w1 = await mediaWrites();
 check('下载 4 个文件（含平台标记那张）', w1.length === 4, w1.join(' | '));
 check(
   '默认布局：姓名/日期 + 姓名 日期 时间 水印',
-  w1.includes('OUT/张伟/2026-11-15/张伟 2026-11-15 18_34_46 打卡水印.jpg'),
+  w1.includes('OUT/张伟/2026-11-15/张伟 2026-11-15 18_34_46 打卡水印.jpeg'),
   w1.join(' | '),
 );
 check('不再生成 manifest', !(await page.evaluate(() => window.__written.some((w) => w.path.includes('_manifest')))));
@@ -276,8 +276,8 @@ await page.click('#dlGo');
 await page.waitForTimeout(1800);
 const w2 = await mediaWrites();
 check(
-  '自定义布局生效：日期/姓名 日期 时间.jpg',
-  w2.includes('OUT/2026-11-15/张伟 2026-11-15 18_34_46.jpg'),
+  '自定义布局生效：日期/姓名 日期 时间.jpeg',
+  w2.includes('OUT/2026-11-15/张伟 2026-11-15 18_34_46.jpeg'),
   w2.slice(3).join(' | '),
 );
 check('重复下载照样写入（覆盖）', w2.length === 8, String(w2.length));

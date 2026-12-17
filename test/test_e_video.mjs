@@ -42,7 +42,7 @@ await page.addInitScript(
         if (u.includes('/v5/workgroup/photos')) return json({ status: 0, payload: { total: ITEMS.length, lastPageCond: '', photos: ITEMS } });
         return json({ data: null });
       }
-      return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array(2048).buffer };
+      return { ok: true, status: 200, arrayBuffer: async () => { const a = new Uint8Array(2048); a.set([0xff, 0xd8, 0xff, 0xe0], 0); return a.buffer; } };
     };
     window.chrome = window.chrome || {};
     window.chrome.tabs = { query: async () => [{ id: 7, url: 'https://www.5181688.com/photo/all', status: 'complete' }], get: async () => ({ id: 7, status: 'complete' }), create: async () => ({ id: 7 }) };

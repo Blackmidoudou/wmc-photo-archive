@@ -1307,6 +1307,45 @@ function closeViewer() {
   $('viewer').hidden = true;
 }
 
+// ============ 图片格式统一（非 JPEG → JPEG） ============
+function sniffFormat(buf) {
+  const b = new Uint8Array(buf, 0, Math.min(32, buf.byteLength));
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg';
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'png';
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'gif';
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'webp';
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+    if (/avif|avis/.test(brand)) return 'avif';
+    if (/heic|heix|heim|hevc|hevx|mif1/.test(brand)) return 'heic';
+    return 'mp4';
+  }
+  return '';
+}
+
+/** 把任意浏览器能解码的图片转成 JPEG；本来就是 JPEG 的原样返回 */
+async function toJpeg(buf) {
+  const fmt = sniffFormat(buf);
+  if (fmt === 'jpeg') return buf;
+  if (!fmt) throw new Error('无法识别的图片格式');
+  const blob = new Blob([buf], { type: `image/${fmt}` });
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(blob);
+  } catch {
+    throw new Error(`浏览器无法解码 ${fmt.toUpperCase()} 图片`);
+  }
+  try {
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.95 });
+    return await out.arrayBuffer();
+  } finally {
+    bitmap.close?.();
+  }
+}
+
 // ============ 下载设置 + 下载 ============
 const DIM = {
   person: '拍摄人姓名',
@@ -1340,9 +1379,14 @@ function tokenValue(it, key) {
   return dimValue(it, key);
 }
 
+// 导出格式统一：图片一律 .jpeg，视频一律 .mp4
+function outExtOf(it) {
+  return it.mediaType === 1 ? 'mp4' : 'jpeg';
+}
+
 function buildFileName(it) {
   const parts = S.dl.tokens.map((t) => tokenValue(it, t)).filter(Boolean);
-  return `${parts.join(' ')}.${extOf(it)}`;
+  return `${parts.join(' ')}.${outExtOf(it)}`;
 }
 
 function buildRelPath(it) {
@@ -1428,8 +1472,9 @@ async function downloadPending(dirHandle) {
     try {
       const res = await fetch(it.url, { credentials: 'omit', cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
-      const buf = await res.arrayBuffer();
+      let buf = await res.arrayBuffer();
       if (buf.byteLength < 1000) throw new Error('内容过小');
+      if (it.mediaType !== 1) buf = await toJpeg(buf);
 
       let segs = buildRelPath(it);
       let fileName = segs[segs.length - 1];
