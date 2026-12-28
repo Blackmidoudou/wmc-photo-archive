@@ -1376,6 +1376,23 @@ function wmFilters() {
 }
 
 // ============ 查询 ============
+// 平台单次查询的日期跨度可能有限制；大区间按 30 天一段拆开查询再合并（结果按 seq 去重）
+function splitDateRange(from, to, maxDays = 30) {
+  const out = [];
+  let cur = toDate(from);
+  const last = toDate(to);
+  while (cur <= last) {
+    let e = new Date(cur.getTime());
+    e.setDate(e.getDate() + maxDays - 1);
+    if (e > last) e = last;
+    out.push({ from: ymd(cur), to: ymd(e) });
+    cur = new Date(e.getTime());
+    cur.setDate(cur.getDate() + 1);
+  }
+  return out;
+}
+
+
 async function query() {
   if (S.busy) return;
   if (!S.loggedIn && !(await connect({ silent: true }))) return log('未连接，请先登录 5181688', 'err');
@@ -1400,54 +1417,75 @@ async function query() {
   };
 
   try {
-    let cursor = '';
-    const seen = new Set();
-    let total = 0;
-    while (true) {
-      const p = await api('list', { ...args, cursor });
-      total = p?.total || 0;
-      for (const ph of p?.photos || []) {
-        const thumbUrl = ph.smallURL || '';
-        const isVideo = ph.mediaType === 1;
-        const videoUrl = ph.videoURL || '';
-        let imageUrl = ph.largeURL || '';
-        let derived = false;
-        if (!imageUrl && thumbUrl) {
-          // 平台缩略图 = 原图 + ?x-oss-process=image/resize...，去掉参数即原图（图片；视频则是首帧）
-          imageUrl = thumbUrl.split('?')[0];
-          derived = !!imageUrl;
+    const chunks = splitDateRange(S.from, S.to);
+    if (chunks.length > 1) log(`日期区间较长，按 ${chunks.length} 段分批读取（每段最多 30 天）…`);
+    const seenSeq = new Set();
+    const chunkEntries = [];
+
+    for (let ci = 0; ci < chunks.length; ci++) {
+      if (S.cancel) break; // 兼容（当前无取消按钮，保留判断）
+      const ch = chunks[ci];
+      const chArgs = { ...args, from: ch.from, to: ch.to };
+      const chunkItems = [];
+      let cursor = '';
+      const seenCursor = new Set();
+      let chunkTotal = 0;
+      while (true) {
+        const p = await api('list', { ...chArgs, cursor });
+        if (!chunkTotal) chunkTotal = p?.total || 0;
+        for (const ph of p?.photos || []) {
+          const seq = String(ph.seq);
+          if (seenSeq.has(seq)) continue;
+          seenSeq.add(seq);
+          const thumbUrl = ph.smallURL || '';
+          const isVideo = ph.mediaType === 1;
+          const videoUrl = ph.videoURL || '';
+          let imageUrl = ph.largeURL || '';
+          let derived = false;
+          if (!imageUrl && thumbUrl) {
+            // 平台缩略图 = 原图 + ?x-oss-process=image/resize...，去掉参数即原图（图片；视频则是首帧）
+            imageUrl = thumbUrl.split('?')[0];
+            derived = !!imageUrl;
+          }
+          // 视频优先用视频地址；图片用原图地址
+          const mediaUrl = isVideo ? videoUrl : imageUrl;
+          const item = {
+            seq,
+            person: ph.userNickname || '未知',
+            userID: ph.userID,
+            time: ph.time,
+            mediaType: ph.mediaType,
+            url: mediaUrl,
+            imageUrl,
+            videoUrl,
+            urlDerived: derived,
+            thumb: thumbUrl,
+            addr: ph.addr || '',
+            restricted: !!((ph.temporaryPhotoThaw && ph.temporaryPhotoThaw.isRestricted) || ph.isLimitViewByPhotoCount),
+            flagThaw: !!(ph.temporaryPhotoThaw && ph.temporaryPhotoThaw.isRestricted),
+            flagLimit: !!ph.isLimitViewByPhotoCount,
+            hasUrl: !!mediaUrl,
+            hasVideo: !!videoUrl,
+            wm: '',
+          };
+          S.items.push(item);
+          chunkItems.push(item);
         }
-        // 视频优先用视频地址；图片用原图地址
-        const mediaUrl = isVideo ? videoUrl : imageUrl;
-        S.items.push({
-          seq: String(ph.seq),
-          person: ph.userNickname || '未知',
-          userID: ph.userID,
-          time: ph.time,
-          mediaType: ph.mediaType,
-          url: mediaUrl,
-          imageUrl,
-          videoUrl,
-          urlDerived: derived,
-          thumb: thumbUrl,
-          addr: ph.addr || '',
-          restricted: !!((ph.temporaryPhotoThaw && ph.temporaryPhotoThaw.isRestricted) || ph.isLimitViewByPhotoCount),
-          flagThaw: !!(ph.temporaryPhotoThaw && ph.temporaryPhotoThaw.isRestricted),
-          flagLimit: !!ph.isLimitViewByPhotoCount,
-          hasUrl: !!mediaUrl,
-          hasVideo: !!videoUrl,
-          wm: '',
-        });
+        $('countText').textContent = `已读取 ${S.items.length} 张照片`;
+        setBar(((ci + (chunks.length > 1 ? 0.5 : 0)) * 100) / chunks.length);
+        const next = p?.lastPageCond || '';
+        if (!(p?.photos || []).length || !next || next === cursor || seenCursor.has(next)) break;
+        seenCursor.add(next);
+        cursor = next;
+        await sleep(250);
       }
-      $('countText').textContent = `已读取 ${S.items.length}/${total} 张照片`;
-      setBar(total ? (S.items.length * 100) / total : 0);
-      const next = p?.lastPageCond || '';
-      if (!(p?.photos || []).length || !next || next === cursor || seen.has(next)) break;
-      seen.add(next);
-      cursor = next;
-      await sleep(250);
+      if (chunks.length > 1) log(`读取 ${ch.from} ~ ${ch.to}：${chunkTotal} 张`);
+      chunkEntries.push({ args: chArgs, items: chunkItems });
     }
-    await resolveWatermarks(args);
+
+    for (const e of chunkEntries) {
+      if (e.items.length) await resolveWatermarks(e.args, e.items);
+    }
 
     // 受限照片诊断：把"为什么下不了"直接写进日志
     const restricted = S.items.filter((i) => i.restricted).length;
@@ -1475,7 +1513,10 @@ async function query() {
 
     renderGrid();
     $('resultCard').hidden = false;
-    log(`查询完成：${S.items.length} 张`, 'ok');
+    log(`查询完成：${S.items.length} 张`, S.items.length ? 'ok' : 'err');
+    if (!S.items.length) {
+      log('该时间段平台没有返回照片（可能是时间超出平台可查询范围，或平台未保留/会员权限限制）', 'err');
+    }
   } catch (e) {
     log('查询失败：' + e.message, 'err');
   } finally {
@@ -1485,12 +1526,12 @@ async function query() {
   }
 }
 
-async function resolveWatermarks(args) {
+async function resolveWatermarks(args, items = items) {
   // 用户已选定水印：直接套用名字
   if (S.wmSel.size === 1) {
     const row = (S.wmRows || []).find((r) => r.key === [...S.wmSel][0]);
     if (row) {
-      for (const it of S.items) it.wm = row.name;
+      for (const it of items) it.wm = row.name;
       return;
     }
   }
@@ -1525,7 +1566,7 @@ async function resolveWatermarks(args) {
       await sleep(200);
     }
     if (hit.length === 1) {
-      for (const it of S.items) it.wm = hit[0].name;
+      for (const it of items) it.wm = hit[0].name;
       return;
     }
     const map = new Map();
@@ -1542,7 +1583,7 @@ async function resolveWatermarks(args) {
         await sleep(200);
       }
     }
-    for (const it of S.items) it.wm = map.get(it.seq) || '';
+    for (const it of items) it.wm = map.get(it.seq) || '';
   } catch {
     /* 水印名解析失败不影响下载 */
   }
