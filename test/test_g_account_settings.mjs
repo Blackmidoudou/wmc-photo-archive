@@ -125,7 +125,7 @@ await page.waitForTimeout(500);
 let dump = await page.evaluate(() => window.chrome.storage.local._dump());
 const vault = dump['wmc-accounts-v1'] || {};
 check('账号 A 的登录态已存入账号库', !!(vault.accounts && vault.accounts.uA && vault.accounts.uA.cookies?.length), JSON.stringify(Object.keys((vault.accounts || {}))));
-check('A 的分组写入自己的键位', JSON.stringify(dump['wmc-groups-v1']?.uA || {}).includes('A专用组'));
+check('A 的分组写入自己的键位（账号::团队）', JSON.stringify(dump['wmc-groups-v1']?.['uA::gA'] || {}).includes('A专用组'));
 
 // 添加账号 B
 await page.click('#accountBtn');
@@ -141,7 +141,7 @@ check('登录后切换到新账号 B', (await page.textContent('#accountName')).
 dump = await page.evaluate(() => window.chrome.storage.local._dump());
 const accs = dump['wmc-accounts-v1']?.accounts || {};
 check('账号库里同时有 A 和 B', !!(accs.uA && accs.uB), JSON.stringify(Object.keys(accs)));
-check('账号 B 没有继承 A 的分组', !JSON.stringify(dump['wmc-groups-v1']?.uB || {}).includes('A专用组'));
+check('账号 B 没有继承 A 的分组', !JSON.stringify(dump['wmc-groups-v1']?.['uB::gB'] || {}).includes('A专用组'));
 check('账号库记录了当前账号 B', dump['wmc-accounts-v1']?.activeId === 'uB', dump['wmc-accounts-v1']?.activeId);
 
 // 切回账号 A

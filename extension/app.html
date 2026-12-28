@@ -10,6 +10,7 @@
       <div class="brand">
         <h1>团队照片归档</h1>
         <span id="groupName" class="muted"></span>
+        <button id="teamBtn" class="chip" hidden>切换团队</button>
         <span id="vipTip" class="muted"></span>
       </div>
       <div class="account">
@@ -189,6 +190,24 @@
           <span class="grow"></span>
           <button class="chip" id="loginPopup">改在独立窗口登录</button>
           <button class="primary" id="loginRetry">我已登录，重试</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 团队切换 -->
+    <div class="overlay" id="teamDlg" hidden>
+      <div class="dialog account-dialog">
+        <div class="dlg-head">
+          <strong>切换团队</strong>
+          <button class="x" data-close>✕</button>
+        </div>
+        <div class="acct-body">
+          <div class="acct-list" id="teamList"></div>
+          <div class="acct-tip muted">同一账号可加入多个团队；切换团队后部门、成员、水印和筛选配置按团队分别保存。</div>
+        </div>
+        <div class="dlg-foot">
+          <span class="grow"></span>
+          <button class="primary" data-close>完成</button>
         </div>
       </div>
     </div>

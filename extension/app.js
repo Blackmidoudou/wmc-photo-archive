@@ -12,17 +12,22 @@ const PAGE_SIZE = 100;
 const DAY = 86400000;
 
 // ============ 注入页面执行的函数 ============
-async function ipContext() {
-  const groupID = localStorage.getItem('group_id') || '';
-  if (!groupID) return { loggedIn: false, groupID: '' };
+async function ipContext(args) {
+  const H = { 'Content-Type': 'application/json' };
+  const meRes = await fetch('https://webapi.5181688.com/web/workgroup/v2/currentuser', {
+    method: 'POST', credentials: 'include', headers: H, body: '{}',
+  });
+  const me = (await meRes.json()).data || {};
+  const groups = me.groups || [];
+  if (!groups.length) return { loggedIn: false, groupID: '', groups: [], me };
+  let gid = (args && args.groupID) || localStorage.getItem('group_id') || '';
+  if (!gid || !groups.some((g) => g.group_id === gid)) gid = groups[0].group_id;
   const res = await fetch('https://webapi.5181688.com/web/workgroup/v3/query/group', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ group_id: groupID, only_in_group: 0 }),
+    method: 'POST', credentials: 'include', headers: H,
+    body: JSON.stringify({ group_id: gid, only_in_group: 0 }),
   });
   const j = await res.json();
-  return { loggedIn: true, groupID, group: j.data || null };
+  return { loggedIn: true, groupID: gid, group: j.data || null, me, groups };
 }
 
 async function ipMe() {
@@ -134,7 +139,7 @@ const addMonths = (d, n) => new Date(d.getFullYear(), d.getMonth() + n, 1);
 
 // ============ 状态 ============
 const S = {
-  tabId: null, loggedIn: false, groupID: '', group: null, me: null, accountKey: '',
+  tabId: null, loggedIn: false, groupID: '', group: null, me: null, accountKey: '', teamConfigKey: '', groups: [],
   depts: [], persons: [], memberDept: new Map(),
   from: '', to: '', rangeLabel: '',
   userSel: new Set(), wmSel: new Set(), wmDefs: [],
@@ -223,10 +228,11 @@ async function directApi(kind, args = {}) {
   if (kind === 'context') {
     const me = (await directPost('/web/workgroup/v2/currentuser')).data || {};
     const groups = me.groups || [];
-    if (!groups.length) return { loggedIn: false };
-    const g = groups[0];
-    const grp = (await directPost('/web/workgroup/v3/query/group', { group_id: g.group_id, only_in_group: 0 })).data || {};
-    return { loggedIn: true, groupID: g.group_id, group: grp, me };
+    if (!groups.length) return { loggedIn: false, groups: [], me };
+    let gid = args.groupID;
+    if (!gid || !groups.some((g) => g.group_id === gid)) gid = groups[0].group_id;
+    const grp = (await directPost('/web/workgroup/v3/query/group', { group_id: gid, only_in_group: 0 })).data || {};
+    return { loggedIn: true, groupID: gid, group: grp, me, groups };
   }
   if (kind === 'dept') {
     const j = await directPost('/web/department/v2/tree', {
@@ -394,7 +400,8 @@ async function loadAccountSettings() {
   } catch {
     all = {};
   }
-  const s = all[S.accountKey] || {};
+  const hasScoped = Object.keys(all).some((k) => k.startsWith((S.accountKey || '') + '::'));
+  const s = all[S.teamConfigKey] || (hasScoped ? {} : all[S.accountKey] || {});
   S.dl = {
     levels: Array.isArray(s.levels) && s.levels.length === 3 ? s.levels : ['person', 'date', ''],
     tokens: Array.isArray(s.tokens) && s.tokens.length ? s.tokens : ['person', 'date', 'time', 'wm'],
@@ -404,10 +411,35 @@ async function loadAccountSettings() {
   refreshFilterLabels();
 }
 
+async function migrateLegacyTeamConfig() {
+  if (!S.accountKey || !S.teamConfigKey || !S.groupID) return;
+  try {
+    const raw = await chrome.storage.local.get([SETTINGS_KEY, LS_KEY]);
+    const patch = {};
+    let changed = false;
+    for (const key of [SETTINGS_KEY, LS_KEY]) {
+      const all = raw?.[key] || {};
+      const hasScoped = Object.keys(all).some((k) => k.startsWith(S.accountKey + '::'));
+      if (hasScoped) continue;
+      const hasLegacy = all[S.accountKey] !== undefined || all[S.groupID] !== undefined;
+      if (!hasLegacy) continue;
+      const legacy = all[S.accountKey] !== undefined ? all[S.accountKey] : all[S.groupID];
+      all[S.teamConfigKey] = legacy;
+      delete all[S.accountKey];
+      delete all[S.groupID];
+      patch[key] = all;
+      changed = true;
+    }
+    if (changed) await chrome.storage.local.set(patch);
+  } catch {
+    /* 迁移失败不影响使用 */
+  }
+}
+
 async function saveAccountSettings() {
   try {
     const all = (await chrome.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY] || {};
-    all[S.accountKey] = {
+    all[S.teamConfigKey || S.accountKey] = {
       levels: S.dl.levels,
       tokens: S.dl.tokens,
       wmSel: [...S.wmSel],
@@ -422,6 +454,83 @@ async function saveAccountSettings() {
 function refreshFilterLabels() {
   $('memberBtn').textContent = `筛选人员 · ${S.userSel.size ? `已选 ${S.userSel.size} 人` : '全部成员'} ▾`;
   $('wmBtn').textContent = `筛选水印 · ${S.wmSel.size ? `已选 ${S.wmSel.size} 个` : '全部'} ▾`;
+}
+
+
+// ============ 多团队切换 ============
+function renderTeamButton() {
+  const btn = $('teamBtn');
+  if (!btn) return;
+  btn.hidden = !(S.loggedIn && (S.groups || []).length > 1);
+}
+
+function openTeamDlg() {
+  renderTeamList();
+  $('teamDlg').hidden = false;
+}
+
+function renderTeamList() {
+  const groups = S.groups || [];
+  const cur = S.groupID;
+  const box = $('teamList');
+  if (!groups.length) {
+    box.innerHTML = '<div class="muted" style="padding:12px 0">当前账号没有可切换的团队</div>';
+    return;
+  }
+  box.innerHTML = groups
+    .map((g) => {
+      const active = g.group_id === cur;
+      return `<div class="acct-item ${active ? 'active' : ''}">
+        <div class="acct-info">
+          <div class="acct-name">${escHtml(g.group_name || g.group_id)}${active ? ' <span class="acct-cur">当前</span>' : ''}</div>
+          <div class="muted">${g.is_vip ? '会员' : '非会员'}</div>
+        </div>
+        <div class="acct-btns">
+          ${active ? '' : `<button class="chip" data-switch-team="${escHtml(g.group_id)}">切换</button>`}
+        </div>
+      </div>`;
+    })
+    .join('');
+  box.querySelectorAll('[data-switch-team]').forEach((b) => {
+    b.onclick = () => switchTeam(b.dataset.switchTeam);
+  });
+}
+
+async function switchTeam(gid) {
+  if (S.busy) return log('任务进行中，请等完成后再切换团队', 'err');
+  const target = (S.groups || []).find((g) => g.group_id === gid);
+  if (!target) return log('找不到该团队', 'err');
+  if (S.groupID === gid) {
+    $('teamDlg').hidden = true;
+    return;
+  }
+  await snapshotActiveAccount(); // 先保存当前状态（含所选团队）
+  $('teamDlg').hidden = true;
+  clearCache({ silent: true });
+  // 团队级内存状态复位
+  S.depts = [];
+  S.persons = [];
+  S.memberDept = new Map();
+  S.baseAssign = new Map();
+  S.manual = { depts: [], assign: {} };
+  S.userSel = new Set();
+  S.wmSel = new Set();
+  S.wmDefs = [];
+  log(`正在切换到团队「${target.group_name || gid}」…`);
+  const ok = await connect({ silent: true, groupID: gid });
+  if (!ok) {
+    log(`切换团队「${target.group_name || gid}」失败，请重试`, 'err');
+    return;
+  }
+  await loadAccountSettings();
+  try {
+    await loadOrg();
+  } catch (e) {
+    log('读取组织架构失败：' + e.message, 'err');
+  }
+  refreshFilterLabels();
+  await query();
+  log(`已切换到团队：${S.group?.group_name || target.group_name || gid}`, 'ok');
 }
 
 // ============ 多账号登录态（cookie 库） ============
@@ -480,6 +589,7 @@ async function snapshotActiveAccount() {
       ...prev,
       userId: uid,
       nickname: S.me.nickname || prev.nickname || '未命名账号',
+      groupId: S.groupID || prev.groupId || '',
       groupName: S.group?.group_name || prev.groupName || '',
       cookies,
       updatedAt: Date.now(),
@@ -545,6 +655,8 @@ function resetAccountMemory() {
   S.group = null;
   S.me = null;
   S.accountKey = '';
+  S.teamConfigKey = '';
+  S.groups = [];
   S.depts = [];
   S.persons = [];
   S.memberDept = new Map();
@@ -561,6 +673,7 @@ function resetAccountMemory() {
   $('vipTip').textContent = '';
   $('vipBanner').hidden = true;
   $('accountBtn').textContent = '登录';
+  if ($('teamBtn')) $('teamBtn').hidden = true;
 }
 
 function escHtml(v) {
@@ -704,15 +817,26 @@ async function signOut({ thenLogin = true, removeSaved = false } = {}) {
 }
 
 // ============ 连接 + 组织架构 ============
-async function connect({ silent = false } = {}) {
+async function connect({ silent = false, groupID = '' } = {}) {
   try {
-    const ctx = await api('context', {});
+    let ctx = await api('context', groupID ? { groupID } : {});
+    // 初次连接：如果账号库里有上次选中的团队，优先恢复它
+    if (ctx?.loggedIn && !groupID && ctx?.me?.user_id && (ctx.groups || []).length) {
+      await loadAccountVault();
+      const savedGid = accountVault.accounts[ctx.me.user_id]?.groupId;
+      if (savedGid && savedGid !== ctx.groupID && ctx.groups.some((g) => g.group_id === savedGid)) {
+        ctx = await api('context', { groupID: savedGid });
+      }
+    }
     S.loggedIn = !!ctx?.loggedIn;
+    S.groups = ctx?.groups || [];
     S.groupID = ctx?.groupID || '';
     S.group = ctx?.group || null;
     S.me = ctx?.me || null;
     S.accountKey = S.me?.user_id || S.groupID || '';
+    S.teamConfigKey = S.me?.user_id ? `${S.me.user_id}::${S.groupID}` : '';
     if (S.loggedIn) {
+      await migrateLegacyTeamConfig();
       $('conn').className = 'pill pill-ok';
       $('conn').textContent = '已连接';
       $('groupName').textContent = S.group?.group_name || '';
@@ -721,12 +845,14 @@ async function connect({ silent = false } = {}) {
       const exp = S.group?.vip_info?.expire_time;
       $('vipTip').textContent = exp ? `会员 ${Math.max(0, Math.ceil((exp * 1000 - Date.now()) / DAY))} 天后到期` : '';
       renderVipBanner();
+      renderTeamButton();
       await snapshotActiveAccount();
       if (!silent) log(`已连接「${S.group?.group_name || ''}」`, 'ok');
       return true;
     }
     $('conn').className = 'pill pill-warn';
     $('conn').textContent = '未登录';
+    if ($('teamBtn')) $('teamBtn').hidden = true;
     if (!silent) log('站点页面未登录，请先登录后刷新本页', 'err');
     return false;
   } catch (e) {
@@ -843,7 +969,10 @@ async function loadGroups() {
   } catch {
     all = {};
   }
-  const mine = all[S.accountKey] || all[S.groupID] || { depts: [], assign: {} }; // 兼容旧版本的 groupID 键
+  const hasScoped = Object.keys(all).some((k) => k.startsWith((S.accountKey || '') + '::'));
+  const mine =
+    all[S.teamConfigKey] ||
+    (hasScoped ? null : all[S.accountKey] || all[S.groupID]) || { depts: [], assign: {} }; // 兼容旧键
   mine.depts = mine.depts || [];
   mine.assign = mine.assign || {};
   S.manual = mine;
@@ -857,7 +986,7 @@ async function saveGroups() {
   } catch {
     all = {};
   }
-  all[S.accountKey] = S.manual;
+  all[S.teamConfigKey || S.accountKey] = S.manual;
   await chrome.storage.local.set({ [LS_KEY]: all });
 }
 
@@ -1890,6 +2019,7 @@ function bind() {
   $('accountBtn').onclick = openAccountDlg;
   $('acctAdd').onclick = addAccount;
   $('acctLogout').onclick = logoutCurrent;
+  if ($('teamBtn')) $('teamBtn').onclick = openTeamDlg;
   $('loginPopup').onclick = loginInPopup;
   $('loginRetry').onclick = async () => {
     if (await afterLogin()) $('loginDlg').hidden = true;
