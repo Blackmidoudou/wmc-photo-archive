@@ -1406,7 +1406,10 @@ async function query() {
   S.selected = new Set();
   S.page = 0;
   setBar(0);
-  log(`查询 ${S.from} ~ ${S.to} …`);
+  const filterInfo = `团队：${S.group?.group_name || S.groupID || '-'} · 人员：${
+    S.userSel.size ? `已选 ${S.userSel.size} 人` : '全部'
+  } · 水印：${S.wmSel.size ? `已选 ${S.wmSel.size} 个` : '全部'}`;
+  log(`查询 ${S.from} ~ ${S.to}（${filterInfo}）…`);
 
   const args = {
     groupID: S.groupID,
@@ -1515,7 +1518,11 @@ async function query() {
     $('resultCard').hidden = false;
     log(`查询完成：${S.items.length} 张`, S.items.length ? 'ok' : 'err');
     if (!S.items.length) {
-      log('该时间段平台没有返回照片（可能是时间超出平台可查询范围，或平台未保留/会员权限限制）', 'err');
+      if (S.userSel.size || S.wmSel.size) {
+        log(`注意：当前有筛选条件（${filterInfo}），可点「重置」清空人员/水印筛选后再查。`, 'err');
+      } else {
+        log('该时间段平台没有返回照片（可能是时间超出平台可查询范围，或平台未保留/会员权限限制）', 'err');
+      }
     }
   } catch (e) {
     log('查询失败：' + e.message, 'err');
@@ -2096,8 +2103,8 @@ function bind() {
     setRange(f2, t2, '今天');
     S.userSel = new Set();
     S.wmSel = new Set();
-    $('memberBtn').textContent = '筛选人员 · 全部成员 ▾';
-    $('wmBtn').textContent = '筛选水印 · 全部 ▾';
+    refreshFilterLabels();
+    saveAccountSettings();
     clearCache({ silent: true });
     log('已重置筛选条件');
   };
