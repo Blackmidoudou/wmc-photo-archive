@@ -193,6 +193,26 @@
       </div>
     </div>
 
+    <!-- 账号管理 -->
+    <div class="overlay" id="accountDlg" hidden>
+      <div class="dialog account-dialog">
+        <div class="dlg-head">
+          <strong>账号管理</strong>
+          <button class="x" data-close>✕</button>
+        </div>
+        <div class="acct-body">
+          <div class="acct-list" id="acctList"></div>
+          <div class="acct-tip muted">切换账号会恢复该账号保存的登录态；每个账号的分组、筛选、命名方式互相独立。</div>
+        </div>
+        <div class="dlg-foot">
+          <button class="chip" id="acctAdd">＋ 添加账号</button>
+          <span class="grow"></span>
+          <button class="chip" id="acctLogout">退出当前账号</button>
+          <button class="primary" data-close>完成</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 下载设置 -->
     <div class="overlay" id="downloadDlg" hidden>
       <div class="dialog wide">

@@ -424,10 +424,75 @@ function refreshFilterLabels() {
   $('wmBtn').textContent = `筛选水印 · ${S.wmSel.size ? `已选 ${S.wmSel.size} 个` : '全部'} ▾`;
 }
 
-// ============ 退出 / 切换账号 ============
-// 登录态是 5181688 域上的 cookie；清掉它们等价于在浏览器里"退出登录"。
-// 不依赖平台的 logout 接口（各版本不一定有），清 cookie 最可靠。
-async function signOut({ thenLogin = true } = {}) {
+// ============ 多账号登录态（cookie 库） ============
+// Chrome 的 cookie 是全局共享的，同一时间浏览器里只能挂一个 5181688 登录态。
+// 为了支持多账号随时切换：把每个账号的 cookie 存进 chrome.storage.local 的账号库，
+// 切换时先快照当前账号 → 清掉站点 cookie → 写回目标账号的 cookie → 重新连接。
+const ACCOUNTS_KEY = 'wmc-accounts-v1';
+let accountVault = { accounts: {}, activeId: '' };
+
+async function loadAccountVault() {
+  try {
+    const raw = await chrome.storage.local.get(ACCOUNTS_KEY);
+    const d = raw?.[ACCOUNTS_KEY] || {};
+    accountVault = { accounts: d.accounts || {}, activeId: d.activeId || '' };
+  } catch {
+    accountVault = { accounts: {}, activeId: '' };
+  }
+  return accountVault;
+}
+
+async function saveAccountVault() {
+  try {
+    await chrome.storage.local.set({ [ACCOUNTS_KEY]: accountVault });
+  } catch (e) {
+    log(`保存账号信息失败：${e.message}`, 'err');
+  }
+}
+
+function pickCookie(c) {
+  const out = {
+    name: c.name,
+    value: c.value,
+    domain: c.domain,
+    hostOnly: c.hostOnly,
+    path: c.path || '/',
+    secure: !!c.secure,
+    httpOnly: !!c.httpOnly,
+    sameSite: c.sameSite,
+    session: !!c.session,
+  };
+  if (c.expirationDate) out.expirationDate = c.expirationDate;
+  return out;
+}
+
+/** 把当前浏览器里的 5181688 登录 cookie 快照到账号库（按当前登录用户 id） */
+async function snapshotActiveAccount() {
+  if (!S.loggedIn || !S.me?.user_id) return;
+  if (!chrome.cookies?.getAll) return;
+  try {
+    await loadAccountVault();
+    const raw = await chrome.cookies.getAll({ domain: '5181688.com' });
+    const cookies = (raw || []).map(pickCookie);
+    const uid = S.me.user_id;
+    const prev = accountVault.accounts[uid] || {};
+    accountVault.accounts[uid] = {
+      ...prev,
+      userId: uid,
+      nickname: S.me.nickname || prev.nickname || '未命名账号',
+      groupName: S.group?.group_name || prev.groupName || '',
+      cookies,
+      updatedAt: Date.now(),
+    };
+    accountVault.activeId = uid;
+    await saveAccountVault();
+  } catch {
+    /* 快照失败不影响当前登录 */
+  }
+}
+
+async function clearSiteCookies() {
+  if (!chrome.cookies?.getAll) return 0;
   let removed = 0;
   try {
     const cookies = await chrome.cookies.getAll({ domain: '5181688.com' });
@@ -441,25 +506,54 @@ async function signOut({ thenLogin = true } = {}) {
         /* 单个失败不影响整体 */
       }
     }
-  } catch (e) {
-    log(`清理登录态失败：${e.message}`, 'err');
+  } catch {
+    /* 忽略 */
   }
+  return removed;
+}
 
-  // 内存状态复位
+async function restoreSiteCookies(cookies) {
+  if (!chrome.cookies?.set) return 0;
+  let n = 0;
+  for (const c of cookies || []) {
+    const host = String(c.domain || '').replace(/^\./, '');
+    const url = `${c.secure ? 'https' : 'http'}://${host}${c.path || '/'}`;
+    const details = {
+      url,
+      name: c.name,
+      value: c.value,
+      path: c.path || '/',
+      secure: !!c.secure,
+      httpOnly: !!c.httpOnly,
+    };
+    if (c.domain && (c.hostOnly === false || String(c.domain).startsWith('.'))) details.domain = c.domain;
+    if (c.sameSite) details.sameSite = c.sameSite;
+    if (!c.session && c.expirationDate) details.expirationDate = c.expirationDate;
+    try {
+      await chrome.cookies.set(details);
+      n++;
+    } catch {
+      /* 单个失败忽略 */
+    }
+  }
+  return n;
+}
+
+function resetAccountMemory() {
   S.loggedIn = false;
   S.groupID = '';
   S.group = null;
   S.me = null;
+  S.accountKey = '';
   S.depts = [];
   S.persons = [];
   S.memberDept = new Map();
   S.baseAssign = new Map();
-  S.manual = { depts: [], assign: {} }; // 内存清空；存储按账号保留，重新登录后恢复
+  S.manual = { depts: [], assign: {} };
   S.userSel = new Set();
   S.wmSel = new Set();
   S.dl = { levels: ['person', 'date', ''], tokens: ['person', 'date', 'time', 'wm'] };
   clearCache({ silent: true });
-
   $('conn').className = 'pill pill-warn';
   $('conn').textContent = '未登录';
   $('groupName').textContent = '';
@@ -467,7 +561,144 @@ async function signOut({ thenLogin = true } = {}) {
   $('vipTip').textContent = '';
   $('vipBanner').hidden = true;
   $('accountBtn').textContent = '登录';
+}
 
+function escHtml(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+async function openAccountDlg() {
+  await loadAccountVault();
+  if (S.loggedIn && S.me?.user_id) await snapshotActiveAccount();
+  renderAccountList();
+  $('accountDlg').hidden = false;
+}
+
+function renderAccountList() {
+  const list = Object.values(accountVault.accounts).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const active = S.loggedIn ? S.me?.user_id : '';
+  let html;
+  if (!list.length) {
+    html = '<div class="muted" style="padding:12px 0">还没有保存的账号。点下方「添加账号」登录第一个账号。</div>';
+  } else {
+    html = list
+      .map((a) => {
+        const isActive = a.userId === active;
+        return `<div class="acct-item ${isActive ? 'active' : ''}">
+          <div class="acct-info">
+            <div class="acct-name">${escHtml(a.nickname || a.userId)}${isActive ? ' <span class="acct-cur">当前</span>' : ''}</div>
+            <div class="muted">${escHtml(a.groupName || '')}</div>
+          </div>
+          <div class="acct-btns">
+            ${isActive ? '' : `<button class="chip" data-switch-account="${escHtml(a.userId)}">切换</button>`}
+            <button class="link" data-remove-account="${escHtml(a.userId)}">移除</button>
+          </div>
+        </div>`;
+      })
+      .join('');
+  }
+  const box = $('acctList');
+  box.innerHTML = html;
+  box.querySelectorAll('[data-switch-account]').forEach((b) => {
+    b.onclick = () => switchAccount(b.dataset.switchAccount);
+  });
+  box.querySelectorAll('[data-remove-account]').forEach((b) => {
+    b.onclick = () => removeAccount(b.dataset.removeAccount);
+  });
+}
+
+async function addAccount() {
+  if (S.busy) return log('任务进行中，请等完成后再添加账号', 'err');
+  await loadAccountVault();
+  if (S.loggedIn) await snapshotActiveAccount();
+  $('accountDlg').hidden = true;
+  await clearSiteCookies();
+  resetAccountMemory();
+  log('已退出当前账号的浏览器登录态（原账号已保存），请登录另一个账号');
+  await openLoginDlg();
+}
+
+async function switchAccount(uid) {
+  if (S.busy) return log('任务进行中，请等完成后再切换账号', 'err');
+  await loadAccountVault();
+  const target = accountVault.accounts[uid];
+  if (!target) return log('找不到该账号保存的信息', 'err');
+  if (S.loggedIn && S.me?.user_id === uid) {
+    $('accountDlg').hidden = true;
+    return;
+  }
+  if (S.loggedIn) await snapshotActiveAccount();
+  $('accountDlg').hidden = true;
+  await clearSiteCookies();
+  resetAccountMemory();
+  const restored = await restoreSiteCookies(target.cookies || []);
+  log(`正在切换到 ${target.nickname || uid}（恢复 ${restored} 个登录 cookie）…`);
+  const ok = await connect({ silent: true });
+  if (!ok) {
+    log(`切换到 ${target.nickname || uid} 失败：保存的登录态可能已过期，请重新登录`, 'err');
+    await openLoginDlg();
+    return;
+  }
+  await loadAccountSettings();
+  try {
+    await loadOrg();
+  } catch (e) {
+    log('读取组织架构失败：' + e.message, 'err');
+  }
+  refreshFilterLabels();
+  await query();
+  log(`已切换到账号：${S.me?.nickname || target.nickname || uid}`, 'ok');
+}
+
+async function removeAccount(uid) {
+  await loadAccountVault();
+  const acc = accountVault.accounts[uid];
+  if (!acc) return;
+  const name = acc.nickname || uid;
+  if (typeof confirm === 'function' && !confirm(`移除账号「${name}」保存的登录信息？`)) return;
+  const isActive = S.loggedIn && S.me?.user_id === uid;
+  delete accountVault.accounts[uid];
+  if (accountVault.activeId === uid) accountVault.activeId = '';
+  await saveAccountVault();
+  if (isActive) {
+    await clearSiteCookies();
+    resetAccountMemory();
+    $('accountDlg').hidden = true;
+    log(`已移除并退出账号「${name}」`, 'ok');
+  } else {
+    renderAccountList();
+    log(`已移除账号「${name}」保存的登录信息`, 'ok');
+  }
+}
+
+async function logoutCurrent() {
+  if (S.busy) return log('任务进行中，请等完成后再退出', 'err');
+  const uid = S.me?.user_id;
+  $('accountDlg').hidden = true;
+  if (uid) {
+    await loadAccountVault();
+    delete accountVault.accounts[uid];
+    if (accountVault.activeId === uid) accountVault.activeId = '';
+    await saveAccountVault();
+  }
+  const removed = await clearSiteCookies();
+  resetAccountMemory();
+  log(`已退出当前账号（清理 ${removed} 个 cookie）`, 'ok');
+}
+
+// ============ 退出 / 切换账号 ============
+// 登录态是 5181688 域上的 cookie；清掉它们等价于在浏览器里"退出登录"。
+// 不依赖平台的 logout 接口（各版本不一定有），清 cookie 最可靠。
+async function signOut({ thenLogin = true, removeSaved = false } = {}) {
+  const uid = S.me?.user_id;
+  if (removeSaved && uid) {
+    await loadAccountVault();
+    delete accountVault.accounts[uid];
+    if (accountVault.activeId === uid) accountVault.activeId = '';
+    await saveAccountVault();
+  }
+  const removed = await clearSiteCookies();
+  resetAccountMemory();
   log(`已退出登录（清理 ${removed} 个 cookie）`, 'ok');
   if (thenLogin) await openLoginDlg();
 }
@@ -490,6 +721,7 @@ async function connect({ silent = false } = {}) {
       const exp = S.group?.vip_info?.expire_time;
       $('vipTip').textContent = exp ? `会员 ${Math.max(0, Math.ceil((exp * 1000 - Date.now()) / DAY))} 天后到期` : '';
       renderVipBanner();
+      await snapshotActiveAccount();
       if (!silent) log(`已连接「${S.group?.group_name || ''}」`, 'ok');
       return true;
     }
@@ -1655,10 +1887,9 @@ function bind() {
     };
   });
 
-  $('accountBtn').onclick = () => {
-    if (S.loggedIn) signOut({ thenLogin: true });
-    else openLoginDlg();
-  };
+  $('accountBtn').onclick = openAccountDlg;
+  $('acctAdd').onclick = addAccount;
+  $('acctLogout').onclick = logoutCurrent;
   $('loginPopup').onclick = loginInPopup;
   $('loginRetry').onclick = async () => {
     if (await afterLogin()) $('loginDlg').hidden = true;

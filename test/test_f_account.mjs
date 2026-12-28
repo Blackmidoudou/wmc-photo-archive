@@ -78,6 +78,13 @@ check('已登录时显示当前账号', (await page.textContent('#accountName'))
 check('按钮显示「切换账号」', (await page.textContent('#accountBtn')).includes('切换账号'));
 
 await page.click('#accountBtn');
+await page.waitForTimeout(700);
+check('点切换账号打开账号管理弹窗', await page.isVisible('#accountDlg'));
+const acctList = await page.textContent('#acctList');
+check('弹窗里列出当前账号', acctList.includes('米金柱'), acctList.replace(/\s+/g, ' ').slice(0, 80));
+check('当前账号带「当前」标记', acctList.includes('当前'));
+
+await page.click('#acctLogout');
 await page.waitForTimeout(900);
 
 const removed = await page.evaluate(() => window.__calls.removed);
@@ -85,7 +92,7 @@ check('退出时清掉了站点 cookie', removed.length === 3, JSON.stringify(re
 check('cookie 清理带正确的 url', removed.every((r) => /^https?:\/\/[^/]*5181688\.com/.test(r.url)), JSON.stringify(removed[0] || {}));
 check('退出后显示未登录', (await page.textContent('#conn')).includes('未登录'), await page.textContent('#conn'));
 check('退出后账号名清空', (await page.textContent('#accountName')).trim() === '');
-check('退出后自动弹出登录窗', await page.isVisible('#loginDlg'));
+check('退出后账号管理弹窗关闭', !(await page.isVisible('#accountDlg')));
 check('按钮变为「登录」', (await page.textContent('#accountBtn')).includes('登录'), await page.textContent('#accountBtn'));
 
 check('无 JS 运行时报错', errors.length === 0, errors.join(' | '));

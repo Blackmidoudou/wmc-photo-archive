@@ -209,3 +209,15 @@ input[type="checkbox"] { width: auto; margin: 0; }
 .v-note { color: #e5e7eb; font-size: 13px; text-align: center; line-height: 1.9; }
 
 .account { display: flex; align-items: center; gap: 10px; }
+
+.account-dialog { width: 480px; }
+.acct-body { padding: 12px 18px; }
+.acct-list { max-height: 320px; overflow: auto; }
+.acct-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 4px; border-bottom: 1px solid #f1f5f9; }
+.acct-item:last-child { border-bottom: none; }
+.acct-info { min-width: 0; }
+.acct-name { font-size: 14px; color: var(--text); }
+.acct-item.active .acct-name { color: var(--brand); font-weight: 600; }
+.acct-btns { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.acct-cur { font-size: 12px; color: var(--ok); border: 1px solid #a7f3d0; background: #ecfdf5; border-radius: 999px; padding: 1px 8px; }
+.acct-tip { line-height: 1.6; margin-top: 10px; }
